@@ -460,8 +460,10 @@ pub fn svg(c: &Comparison) -> Option<String> {
 pub fn png(svg: &str) -> Result<Vec<u8>, String> {
     use resvg::{tiny_skia, usvg};
 
-    let mut options = usvg::Options::default();
-    let fonts = options.fontdb_mut();
+    // The fonts are the caller's to bring since resvg 0.51: a tree is
+    // read with a resolver for them, and the one it has by default
+    // knows no font and leaves every text out without a word about it.
+    let mut fonts = usvg::fontdb::Database::new();
     fonts.load_system_fonts();
     let has = |family: &str| {
         fonts.faces().any(|face| face.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(family)))
@@ -476,7 +478,10 @@ pub fn png(svg: &str) -> Result<Vec<u8>, String> {
         .ok_or("no font was found on this machine to write the card's text with")?;
     fonts.set_sans_serif_family(family);
 
-    let tree = usvg::Tree::from_str(svg, &options).map_err(|e| format!("reading the card's SVG: {e}"))?;
+    let fonts = usvg::FontdbResolver::new(move || fonts);
+    let resolvers = usvg::Resolvers { font: &fonts, ..usvg::Resolvers::default() };
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
+        .map_err(|e| format!("reading the card's SVG: {e}"))?;
     let size = tree.size().to_int_size();
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the card has no size to draw it at")?;
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
@@ -668,5 +673,13 @@ mod tests {
         let be = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         assert_eq!((be(16), be(20)), (WIDTH, HEIGHT));
         assert!(png("not an svg").unwrap_err().starts_with("reading the card's SVG"));
+        // And with its words. A tree read without the fonts it is to
+        // use leaves every text out and says nothing, and the picture
+        // has the right size and the right boxes all the same, which is
+        // what an update of the library's way of taking fonts made of
+        // it once. A card without its text is not this picture.
+        let bare = svg.replace(">card<", "><");
+        assert!(bare != svg);
+        assert!(png(&bare).unwrap() != bytes, "the text of the card was not drawn");
     }
 }
